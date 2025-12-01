@@ -1,3 +1,7 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using Gtk;
@@ -5,10 +9,24 @@ using Gtk;
 namespace MiniPostman
 {
     /// <summary>
+    /// Serializable state for a request tab (for collections).
+    /// </summary>
+    public class RequestState
+    {
+        public string? Title { get; set; }
+        public string? Method { get; set; }
+        public string? Url { get; set; }
+        public string? Headers { get; set; }
+        public string? Body { get; set; }
+    }
+
+    /// <summary>
     /// One "Postman request" tab (method, URL, headers, body, response).
     /// </summary>
     public class RequestTab : VBox
     {
+        private static readonly string[] HttpMethods = { "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD" };
+
         private readonly ComboBoxText _methodCombo;
         private readonly Entry _urlEntry;
         private readonly Button _sendButton;
@@ -22,6 +40,8 @@ namespace MiniPostman
 
         private readonly Button _prettyJsonButton;
 
+        private string _currentTitle = "Request";
+
         // Shared HttpClient for all tabs
         private static readonly HttpClient HttpClient = new HttpClient();
 
@@ -34,7 +54,7 @@ namespace MiniPostman
             var topBox = new HBox(false, 6);
 
             _methodCombo = new ComboBoxText();
-            foreach (var m in new[] { "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD" })
+            foreach (var m in HttpMethods)
             {
                 _methodCombo.AppendText(m);
             }
@@ -160,6 +180,7 @@ namespace MiniPostman
                 }
             }
 
+            _currentTitle = title;
             TitleChanged?.Invoke(title);
         }
 
@@ -314,10 +335,43 @@ namespace MiniPostman
                 Application.Invoke(delegate { _sendButton.Sensitive = true; });
             }
         }
+
+        // === State (for collections) ===
+        public RequestState GetState()
+        {
+            return new RequestState
+            {
+                Title = _currentTitle,
+                Method = _methodCombo.ActiveText ?? "GET",
+                Url = _urlEntry.Text ?? string.Empty,
+                Headers = _requestHeadersView.Buffer.Text ?? string.Empty,
+                Body = _requestBodyView.Buffer.Text ?? string.Empty
+            };
+        }
+
+        public void LoadState(RequestState state)
+        {
+            // Method
+            var method = state.Method ?? "GET";
+            
+            var index = Array.FindIndex(
+                HttpMethods,
+                m => m.Equals(method, StringComparison.OrdinalIgnoreCase));
+
+            _methodCombo.Active = index >= 0 ? index : 0;
+
+            // URL, headers, body
+            _urlEntry.Text = state.Url ?? string.Empty;
+            _requestHeadersView.Buffer.Text = state.Headers ?? string.Empty;
+            _requestBodyView.Buffer.Text = state.Body ?? string.Empty;
+
+            // Update title (will also fire TitleChanged)
+            UpdateTitle();
+        }
     }
 
     /// <summary>
-    /// Main window: manages a Notebook of RequestTab pages.
+    /// Main window: manages a Notebook of RequestTab pages and collections.
     /// </summary>
     public class MainWindow : Window
     {
@@ -332,7 +386,7 @@ namespace MiniPostman
 
             var mainBox = new VBox(false, 6);
 
-            // === TOP TOOLBAR: New / Close Tab ===
+            // === TOP TOOLBAR: New / Close / Save / Load ===
             var toolbarBox = new HBox(false, 6);
 
             var newTabButton = new Button("New Tab");
@@ -341,8 +395,16 @@ namespace MiniPostman
             var closeTabButton = new Button("Close Tab");
             closeTabButton.Clicked += (s, e) => CloseCurrentTab();
 
+            var saveCollectionButton = new Button("Save Collection");
+            saveCollectionButton.Clicked += (s, e) => SaveCollection();
+
+            var loadCollectionButton = new Button("Load Collection");
+            loadCollectionButton.Clicked += (s, e) => LoadCollection();
+
             toolbarBox.PackStart(newTabButton, false, false, 0);
             toolbarBox.PackStart(closeTabButton, false, false, 0);
+            toolbarBox.PackStart(saveCollectionButton, false, false, 0);
+            toolbarBox.PackStart(loadCollectionButton, false, false, 0);
 
             mainBox.PackStart(toolbarBox, false, false, 0);
 
@@ -358,7 +420,7 @@ namespace MiniPostman
             DeleteEvent += (o, args) => Application.Quit();
         }
 
-        private void AddNewTab()
+        private void AddNewTab(RequestState? initialState = null)
         {
             var tab = new RequestTab();
             _tabCounter++;
@@ -377,6 +439,16 @@ namespace MiniPostman
             _tabsNotebook.AppendPage(tab, tabLabel);
             tab.ShowAll();
 
+            if (initialState != null)
+            {
+                tab.LoadState(initialState);
+                // If the collection had a Title, override label once
+                if (!string.IsNullOrWhiteSpace(initialState.Title))
+                {
+                    tabLabel.Text = initialState.Title;
+                }
+            }
+
             _tabsNotebook.CurrentPage = _tabsNotebook.NPages - 1;
         }
 
@@ -393,6 +465,123 @@ namespace MiniPostman
                 _tabsNotebook.RemovePage(page);
                 widget.Dispose();
             }
+        }
+
+        private void SaveCollection()
+        {
+            using var dialog = new FileChooserDialog(
+                "Save Collection",
+                this,
+                FileChooserAction.Save,
+                "Cancel", ResponseType.Cancel,
+                "Save", ResponseType.Accept);
+
+            dialog.DoOverwriteConfirmation = true;
+
+            var filter = new FileFilter
+            {
+                Name = "JSON files"
+            };
+            filter.AddPattern("*.json");
+            dialog.AddFilter(filter);
+
+            if (dialog.Run() == (int)ResponseType.Accept)
+            {
+                var states = new List<RequestState>();
+
+                for (int i = 0; i < _tabsNotebook.NPages; i++)
+                {
+                    if (_tabsNotebook.GetNthPage(i) is RequestTab tab)
+                    {
+                        states.Add(tab.GetState());
+                    }
+                }
+
+                var options = new JsonSerializerOptions
+                {
+                    WriteIndented = true
+                };
+
+                try
+                {
+                    var json = JsonSerializer.Serialize(states, options);
+                    File.WriteAllText(dialog.Filename, json, Encoding.UTF8);
+                }
+                catch (Exception ex)
+                {
+                    ShowError("Failed to save collection:\n" + ex.Message);
+                }
+            }
+
+            dialog.Destroy();
+        }
+
+        private void LoadCollection()
+        {
+            using var dialog = new FileChooserDialog(
+                "Load Collection",
+                this,
+                FileChooserAction.Open,
+                "Cancel", ResponseType.Cancel,
+                "Open", ResponseType.Accept);
+
+            var filter = new FileFilter
+            {
+                Name = "JSON files"
+            };
+            filter.AddPattern("*.json");
+            dialog.AddFilter(filter);
+
+            if (dialog.Run() == (int)ResponseType.Accept)
+            {
+                try
+                {
+                    var json = File.ReadAllText(dialog.Filename, Encoding.UTF8);
+                    var states = JsonSerializer.Deserialize<List<RequestState>>(json) ?? new List<RequestState>();
+
+                    if (states.Count == 0)
+                    {
+                        ShowError("The collection is empty.");
+                    }
+                    else
+                    {
+                        // Clear current tabs
+                        while (_tabsNotebook.NPages > 0)
+                        {
+                            var widget = _tabsNotebook.GetNthPage(0);
+                            _tabsNotebook.RemovePage(0);
+                            widget.Dispose();
+                        }
+
+                        // Reset counter so labels start clean again
+                        _tabCounter = 0;
+
+                        foreach (var state in states)
+                        {
+                            AddNewTab(state);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ShowError("Failed to load collection:\n" + ex.Message);
+                }
+            }
+
+            dialog.Destroy();
+        }
+
+        private void ShowError(string message)
+        {
+            using var md = new MessageDialog(
+                this,
+                DialogFlags.Modal,
+                MessageType.Error,
+                ButtonsType.Ok,
+                message);
+
+            md.Run();
+            md.Destroy();
         }
     }
 }
