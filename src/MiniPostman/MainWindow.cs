@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Gtk;
 
 namespace MiniPostman
@@ -18,6 +19,8 @@ namespace MiniPostman
         private readonly Label _statusLabel;
         private readonly TextView _responseHeadersView;
         private readonly TextView _responseBodyView;
+
+        private readonly Button _prettyJsonButton;
 
         // Shared HttpClient for all tabs
         private static readonly HttpClient HttpClient = new HttpClient();
@@ -96,7 +99,14 @@ namespace MiniPostman
             respHeadersScroll.Add(_responseHeadersView);
             responseBox.PackStart(respHeadersScroll, true, true, 0);
 
+            // Response body label + toolbar
             responseBox.PackStart(new Label("Response body"), false, false, 0);
+
+            var bodyToolbar = new HBox(false, 6);
+            _prettyJsonButton = new Button("Pretty JSON");
+            _prettyJsonButton.Clicked += OnPrettyJsonClicked;
+            bodyToolbar.PackStart(_prettyJsonButton, false, false, 0);
+            responseBox.PackStart(bodyToolbar, false, false, 0);
 
             _responseBodyView = new TextView
             {
@@ -151,6 +161,33 @@ namespace MiniPostman
             }
 
             TitleChanged?.Invoke(title);
+        }
+
+        // === Pretty JSON button handler ===
+        private void OnPrettyJsonClicked(object? sender, EventArgs e)
+        {
+            var text = _responseBodyView.Buffer.Text;
+
+            if (string.IsNullOrWhiteSpace(text))
+                return;
+
+            try
+            {
+                using var doc = JsonDocument.Parse(text);
+                var options = new JsonSerializerOptions
+                {
+                    WriteIndented = true
+                };
+
+                // Serialize the root element back as indented JSON
+                string pretty = JsonSerializer.Serialize(doc.RootElement, options);
+
+                _responseBodyView.Buffer.Text = pretty;
+            }
+            catch (JsonException)
+            {
+                _statusLabel.Text = "Status: Not valid JSON to format";
+            }
         }
 
         // === SEND BUTTON HANDLER (per tab) ===

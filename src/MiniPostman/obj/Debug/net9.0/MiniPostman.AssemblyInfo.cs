@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("MiniPostman")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+2878cbaea83adbcb472965674c9de2b91ba3f6eb")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+ff240a331fd1ceb1b7fb64857536535821acd7cf")]
 [assembly: System.Reflection.AssemblyProductAttribute("MiniPostman")]
 [assembly: System.Reflection.AssemblyTitleAttribute("MiniPostman")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
